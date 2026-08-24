@@ -7,6 +7,7 @@
     "dev": "wails dev -tags native_webview2loader",
     "dev:web": "wails dev -tags native_webview2loader --frontend",
     "build": "wails build -tags native_webview2loader",
+    "build:release": "node scripts/build-release.js",
     "browser": "powershell -NoProfile -Command Start-Process 'http://localhost:34115'"
   }
 }
