@@ -1,0 +1,49 @@
+# Wails Build
+build/bin
+llm_tester-res.syso
+llm_tester.exe
+*.app
+*.deb
+*.rpm
+
+# Node & Frontend Build
+node_modules
+frontend/dist
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.vite/
+
+# Agent / Local Test Folders (DO NOT UPLOAD)
+scratch/
+.playwright-mcp/
+stitch_screens/
+
+# Environment Variables & Secrets (CRITICAL)
+.env
+.env.local
+.env.*.local
+*.pem
+
+# Local Databases (In case run outside user config dir)
+*.db
+*.db-journal
+presets.json
+
+# Go 
+*.out
+coverage.out
+
+# OS Generated
+.DS_Store
+Thumbs.db
+
+# IDEs
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

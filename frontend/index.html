@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>LLM Tester</title>
+    
+    <!-- Tailwind & Plugins -->
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    
+    <!-- Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=swap" rel="stylesheet"/>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;900&amp;family=JetBrains+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet"/>
+    
+    <!-- Tailwind Config from Stitch -->
+    <script id="tailwind-config">
+        tailwind.config = {
+            darkMode: "class",
+            theme: {
+                extend: {
+                    "colors": {
+                        "surface-container-low": "#f3f3f3",
+                        "on-surface-variant": "#404752",
+                        "primary-container": "#0078d4",
+                        "on-primary-container": "#ffffff",
+                        "on-secondary-fixed-variant": "#464747",
+                        "surface-tint": "#0060ab",
+                        "inverse-on-surface": "#f1f1f1",
+                        "on-error-container": "#93000a",
+                        "tertiary": "#974700",
+                        "secondary": "#5e5e5e",
+                        "outline": "#717783",
+                        "primary-fixed": "#d3e3ff",
+                        "secondary-fixed-dim": "#c7c6c6",
+                        "on-primary": "#ffffff",
+                        "on-background": "#1a1c1c",
+                        "surface-container": "#eeeeee",
+                        "surface": "#f9f9f9",
+                        "secondary-container": "#e1dfdf",
+                        "error": "#ba1a1a",
+                        "error-container": "#ffdad6",
+                        "on-surface": "#1a1c1c",
+                        "on-primary-fixed": "#001c39",
+                        "on-secondary-container": "#636262",
+                        "surface-container-lowest": "#ffffff",
+                        "surface-container-high": "#e8e8e8",
+                        "surface-container-highest": "#e2e2e2",
+                        "primary": "#005faa",
+                        "inverse-primary": "#a3c9ff",
+                        "surface-dim": "#dadada",
+                        "on-tertiary-container": "#ffffff",
+                        "on-tertiary-fixed": "#311300",
+                        "on-secondary-fixed": "#1b1c1c",
+                        "surface-bright": "#f9f9f9",
+                        "tertiary-fixed-dim": "#ffb689",
+                        "tertiary-fixed": "#ffdbc8",
+                        "on-tertiary-fixed-variant": "#743500",
+                        "primary-fixed-dim": "#a3c9ff",
+                        "background": "#f9f9f9",
+                        "on-secondary": "#ffffff",
+                        "inverse-surface": "#2f3131",
+                        "outline-variant": "#c0c7d4",
+                        "secondary-fixed": "#e4e2e2",
+                        "on-primary-fixed-variant": "#004883",
+                        "on-error": "#ffffff",
+                        "tertiary-container": "#bc5b00",
+                        "on-tertiary": "#ffffff",
+                        "surface-variant": "#e2e2e2"
+                    },
+                    "borderRadius": {
+                        "DEFAULT": "0.25rem",
+                        "lg": "0.5rem",
+                        "xl": "0.75rem",
+                        "full": "9999px"
+                    },
+                    "spacing": {
+                        "container-padding": "24px",
+                        "sidebar": "280px",
+                        "unit": "4px",
+                        "stack-gap": "8px",
+                        "gutter": "12px"
+                    },
+                    "fontFamily": {
+                        "body-lg": ["Inter"],
+                        "label-md": ["Inter"],
+                        "headline-lg": ["Inter"],
+                        "headline-md": ["Inter"],
+                        "code-md": ["JetBrains Mono"],
+                        "display": ["Inter"],
+                        "body-md": ["Inter"],
+                        "body-sm": ["Inter"]
+                    },
+                    "fontSize": {
+                        "body-lg": ["16px", { "lineHeight": "24px", "fontWeight": "400" }],
+                        "label-md": ["12px", { "lineHeight": "16px", "letterSpacing": "0.02em", "fontWeight": "500" }],
+                        "headline-lg": ["28px", { "lineHeight": "36px", "fontWeight": "600" }],
+                        "headline-md": ["20px", { "lineHeight": "28px", "fontWeight": "600" }],
+                        "code-md": ["13px", { "lineHeight": "20px", "fontWeight": "400" }],
+                        "display": ["40px", { "lineHeight": "52px", "letterSpacing": "-0.02em", "fontWeight": "600" }],
+                        "body-md": ["14px", { "lineHeight": "20px", "fontWeight": "400" }],
+                        "body-sm": ["12px", { "lineHeight": "16px", "fontWeight": "400" }]
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Custom scrollbar for developer vibe */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #404752; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #717783; }
+        
+        /* Focus styles for inputs */
+        .dev-input:focus-within { border-bottom: 2px solid #a3c9ff !important; padding-bottom: 7px; }
+        
+        .code-syntax .keyword { color: #c678dd; }
+        .code-syntax .string { color: #98c379; }
+        .code-syntax .comment { color: #5c6370; }
+        .code-syntax .function { color: #61afef; }
+        .code-syntax .number { color: #d19a66; }
+    </style>
+</head>
+<body class="bg-[#111111] text-inverse-on-surface font-body-md overflow-hidden selection:bg-primary-container selection:text-on-primary-container h-screen flex">
+    <div id="app" class="w-full h-full flex"></div>
+    <script src="./src/main.ts" type="module"></script>
+</body>
+</html>

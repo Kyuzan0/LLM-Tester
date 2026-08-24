@@ -1,0 +1,76 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
+
+/* Basic resets and base styles handled by Tailwind, these are specific component styles */
+
+.view {
+  display: none;
+  height: 100%;
+}
+
+.view.active {
+  display: flex;
+}
+
+.resp-panel {
+  display: none;
+  height: 100%;
+}
+
+.resp-panel.active {
+  display: block;
+}
+
+/* Markdown Styles */
+.markdown-body {
+  font-size: 15px;
+  line-height: 1.6;
+}
+
+.markdown-body p {
+  margin-top: 0;
+  margin-bottom: 1em;
+}
+
+.markdown-body pre {
+  background-color: #1e1e1e; /* Match code block from Stitch */
+  padding: 15px;
+  border-radius: 6px;
+  overflow-x: auto;
+  margin-bottom: 1em;
+}
+
+.markdown-body code {
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  background-color: #1e1e1e;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.markdown-body pre code {
+  padding: 0;
+  background: none;
+}
+
+#json-code {
+  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-size: 13px;
+  color: #a7f3d0;
+  white-space: pre-wrap;
+}
+
+.error {
+  color: #ba1a1a; /* Match Stitch error color */
+}
+
+/* Loader */
+.loader {
+  color: #0078d4; /* Match Stitch primary-container */
+  font-weight: 500;
+  animation: pulse 1.5s infinite;
+}
+
+@keyframes pulse {
+  0% { opacity: 0.6; }
+  50% { opacity: 1; }
+  100% { opacity: 0.6; }
+}
