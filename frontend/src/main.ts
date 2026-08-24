@@ -130,13 +130,15 @@ document.querySelector('#app')!.innerHTML = `
               <div id="preset-popover" class="hidden absolute right-0 top-full mt-2 w-56 bg-[#1a1c1c] border border-[#333333] rounded-md shadow-xl flex-col py-1 z-50">
                 
                 <div class="relative" id="preset-select-wrapper">
-                  <button class="w-full text-left px-4 py-2 hover:bg-[#252728] text-body-sm text-inverse-on-surface flex items-center justify-between" id="btn-select-preset-menu">
+                  <button class="w-full text-left px-4 py-2 hover:bg-[#252728] text-body-sm text-inverse-on-surface flex items-center justify-between" id="btn-select-preset-menu" type="button">
                     <div class="flex items-center gap-2"><span class="material-symbols-outlined" style="font-size:16px;">folder_open</span> Select Preset</div>
                     <span class="material-symbols-outlined text-[#a0a5b0]" style="font-size:16px;">chevron_right</span>
                   </button>
-                  <!-- Submenu list -->
-                  <div id="preset-list-submenu" class="hidden absolute right-full top-0 mr-1 w-48 bg-[#1a1c1c] border border-[#333333] rounded-md shadow-xl flex-col py-1 max-h-60 overflow-y-auto z-50">
-                     <!-- populated by JS -->
+                  <!-- Submenu list (Flyout ke samping kiri tanpa celah agar kursor tidak lepas) -->
+                  <div id="preset-list-submenu" class="hidden absolute right-full top-0 pr-1 w-52 -mr-1 z-50">
+                    <div class="bg-[#1a1c1c] border border-[#333333] rounded-md shadow-xl flex flex-col py-1 max-h-60 overflow-y-auto w-full">
+                       <!-- populated by JS -->
+                    </div>
                   </div>
                 </div>
 
@@ -2065,6 +2067,7 @@ const presetMenuBtn = document.getElementById('btn-preset-menu');
 const presetPopover = document.getElementById('preset-popover');
 const presetListSubmenu = document.getElementById('preset-list-submenu');
 const deletePresetBtn = document.getElementById('deletePresetBtn') as HTMLButtonElement;
+const btnSelectPresetMenu = document.getElementById('btn-select-preset-menu');
 const presetSelectWrapper = document.getElementById('preset-select-wrapper');
 
 let currentActivePreset: string | null = null;
@@ -2081,16 +2084,35 @@ document.addEventListener('click', (e) => {
   if (!presetMenuBtn?.contains(e.target as Node) && !presetPopover?.contains(e.target as Node)) {
     presetPopover?.classList.add('hidden');
     presetPopover?.classList.remove('flex');
+    presetListSubmenu?.classList.add('hidden');
+    presetListSubmenu?.classList.remove('flex');
   }
 });
 
+// Toggle via Klik agar tidak bergantung pada hover yang mudah lepas
+btnSelectPresetMenu?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  presetListSubmenu?.classList.toggle('hidden');
+  presetListSubmenu?.classList.toggle('flex');
+});
+
+// Dukung hover dengan bridge wrapper tanpa gap + timeout aman agar kursor leluasa menyeberang
+let presetCloseTimeout: number | null = null;
+
 presetSelectWrapper?.addEventListener('mouseenter', () => {
+  if (presetCloseTimeout) {
+    clearTimeout(presetCloseTimeout);
+    presetCloseTimeout = null;
+  }
   presetListSubmenu?.classList.remove('hidden');
   presetListSubmenu?.classList.add('flex');
 });
+
 presetSelectWrapper?.addEventListener('mouseleave', () => {
-  presetListSubmenu?.classList.add('hidden');
-  presetListSubmenu?.classList.remove('flex');
+  presetCloseTimeout = window.setTimeout(() => {
+    presetListSubmenu?.classList.add('hidden');
+    presetListSubmenu?.classList.remove('flex');
+  }, 250);
 });
 
 // --- Load Preset Logic ---
@@ -2103,9 +2125,10 @@ async function populatePresets() {
     currentPresets = JSON.parse(res.data);
     if (!presetListSubmenu) return;
 
-    presetListSubmenu.innerHTML = '';
+    const innerContainer = presetListSubmenu.querySelector('div') || presetListSubmenu;
+    innerContainer.innerHTML = '';
     if (currentPresets.length === 0) {
-      presetListSubmenu.innerHTML = '<div class="px-4 py-2 text-xs text-[#a0a5b0]">No presets</div>';
+      innerContainer.innerHTML = '<div class="px-4 py-2 text-xs text-[#a0a5b0]">No presets</div>';
     } else {
       currentPresets.forEach(p => {
         const btn = document.createElement('button');
@@ -2118,8 +2141,10 @@ async function populatePresets() {
           await applyPreset(p);
           presetPopover?.classList.add('hidden');
           presetPopover?.classList.remove('flex');
+          presetListSubmenu?.classList.add('hidden');
+          presetListSubmenu?.classList.remove('flex');
         };
-        presetListSubmenu.appendChild(btn);
+        innerContainer.appendChild(btn);
       });
     }
   } catch (e) {

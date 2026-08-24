@@ -8,6 +8,7 @@ dan proyek ini menganut [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## [1.7.0] - 2026-08-24
 
 ### Added
+- **Menu Select Preset Flyout**: Mengembalikan tampilan submenu Select Preset ke posisi samping kiri (`flyout`) seperti semula dengan perbaikan stabilitas (jembatan transparan tanpa gap padding + timeout debounce 250ms dan toggle klik) sehingga submenu tidak lagi hilang/menutup sendiri saat kursor mouse bergerak ke samping.
 - **Model Picker Modal di Provider (gaya Kilo Code)**: Tombol "Fetch Models" diganti "+ Add Model" yang membuka modal terpisah — daftar model hasil endpoint dengan pencarian, Select all/Deselect all, penghitung "N models found", dan konfirmasi batch "Add N model(s)" + Cancel. Pilihan hanya di-commit ke form saat Add ditekan.
 - **Kartu Model (gaya Kilo Code)**: Setiap model ditampilkan sebagai kartu baris terpisah dengan field ID, Name, toggle Reasoning/Image, dan tombol Delete. Data tersimpan sebagai JSON array di kolom `models` DB (migrasi v5 mental path dari comma-separated lama). Sedangkan "Toggle reasoning for all" / "Toggle image for all" mengatur semua model sekaligus.
 - **Manual Add Model**: Input "atau ketik ID model..." + tombol Add untuk menambah model tanpa fetch endpoint. Dedup otomatis berdasarkan ID case-insensitive.
