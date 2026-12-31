@@ -1,3 +1,5 @@
+//go:build !production
+
 package main
 
 import (
@@ -15,13 +17,15 @@ import (
 // frontend yang dibuka di browser eksternal (mode dev) tetap bisa memanggil
 // backend nyata via fetch, sama seperti binder window.go di WebView2.
 //
-// Server ini hanya mendengarkan di loopback (127.0.0.1) dan dapat dimatikan
-// dengan env LLM_DISABLE_HARNESS=1 (mis. untuk build produksi).
+// Server ini hanya mendengarkan di loopback (127.0.0.1), TIDAK ikut dikompilasi
+// ke build produksi (`wails build` memakai tag production; lihat
+// harness_prod.go), dan dapat dimatikan saat dev dengan LLM_DISABLE_HARNESS=1.
 
 const harnessAddr = "127.0.0.1:34721"
 
-// StartHarnessServer melayani JSON-RPC sederhana pada PORT lokal.
-func (a *App) StartHarnessServer() {
+// startHarnessServer melayani JSON-RPC sederhana pada PORT lokal. Sengaja tidak
+// diekspor agar tidak ikut menjadi binding Wails maupun method RPC.
+func (a *App) startHarnessServer() {
 	if os.Getenv("LLM_DISABLE_HARNESS") == "1" {
 		return
 	}

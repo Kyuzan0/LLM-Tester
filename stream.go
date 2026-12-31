@@ -2,13 +2,11 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"strings"
 	"time"
 
@@ -20,15 +18,16 @@ import (
 // StreamChunk adalah payload yang dipancarkan ke frontend untuk tiap potongan
 // token maupun sinyal akhir/error.
 type StreamChunk struct {
-	PanelID      string `json:"panel_id"`
-	Text         string `json:"text,omitempty"`         // potongan token
-	Done         bool   `json:"done"`                   // true saat streaming selesai
-	Error        string `json:"error,omitempty"`        // pesan error bila ada
-	Status       string `json:"status,omitempty"`       // SUCCESS | ERROR | HTTP_xxx | CANCELED
-	FinishReason string `json:"finish_reason,omitempty"` // stop | length | ... dari provider
-	PromptTs     int    `json:"prompt_tokens,omitempty"`
-	CompTs       int    `json:"completion_tokens,omitempty"`
-	TotalTs      int    `json:"total_tokens,omitempty"`
+	PanelID      string   `json:"panel_id"`
+	Text         string   `json:"text,omitempty"`          // potongan token
+	Done         bool     `json:"done"`                    // true saat streaming selesai
+	Error        string   `json:"error,omitempty"`         // pesan error bila ada
+	Status       string   `json:"status,omitempty"`        // SUCCESS | ERROR | HTTP_xxx | CANCELED
+	FinishReason string   `json:"finish_reason,omitempty"` // stop | length | ... dari provider
+	PromptTs     int      `json:"prompt_tokens,omitempty"`
+	CompTs       int      `json:"completion_tokens,omitempty"`
+	TotalTs      int      `json:"total_tokens,omitempty"`
+	Notes        []string `json:"notes,omitempty"` // parameter yang disesuaikan
 }
 
 // sseLine mewakili satu baris event-stream yang sudah diurai.
@@ -115,110 +114,6 @@ type streamParams struct {
 	StopSequences string
 }
 
-// buildStreamBody menyusun JSON request (dengan stream:true) sesuai format
-// provider (Anthropic vs OpenAI-compatible). Mirip SendRequest tetapi memaksa
-// streaming aktif dan menambah identitas panel.
-func (a *App) buildStreamBody(p streamParams) ([]byte, bool, error) {
-	actualFormat := a.resolveProviderFormat(p.Provider)
-
-	var rawTools json.RawMessage
-	if p.ToolsJSON != "" {
-		rawTools = json.RawMessage(p.ToolsJSON)
-	}
-
-	var inputMessages []Message
-	if p.MessagesJSON != "" {
-		if err := json.Unmarshal([]byte(p.MessagesJSON), &inputMessages); err != nil {
-			return nil, actualFormat == "anthropic", fmt.Errorf("Gagal memparsing messages JSON: %v", err)
-		}
-	}
-
-	stopSeqs := splitStopSequences(p.StopSequences)
-
-	if actualFormat == "anthropic" {
-		type AnthropicMessage struct {
-			Role    string      `json:"role"`
-			Content interface{} `json:"content"`
-		}
-		type AnthropicRequest struct {
-			Model         string             `json:"model"`
-			System        string             `json:"system,omitempty"`
-			Messages      []AnthropicMessage `json:"messages"`
-			Temperature   float64            `json:"temperature"`
-			MaxTokens     int                `json:"max_tokens"`
-			TopP          float64            `json:"top_p"`
-			Stream        bool               `json:"stream"`
-			Tools         json.RawMessage    `json:"tools,omitempty"`
-			StopSequences []string           `json:"stop_sequences,omitempty"`
-		}
-		var anthropicMessages []AnthropicMessage
-		for _, msg := range inputMessages {
-			if msg.Role == "user" {
-				anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "user", Content: msg.Content})
-			} else if msg.Role == "assistant" {
-				anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "assistant", Content: msg.Content})
-			} else if msg.Role == "tool" {
-				toolResult := map[string]interface{}{
-					"type":        "tool_result",
-					"tool_use_id": msg.ToolCallID,
-					"content":     msg.Content,
-				}
-				anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "user", Content: []interface{}{toolResult}})
-			}
-		}
-
-		toolsPayload := rawTools
-		if len(rawTools) > 0 {
-			if converted, ok := convertToolsToAnthropic(rawTools); ok {
-				toolsPayload = converted
-			}
-		}
-
-		reqBody := AnthropicRequest{
-			Model:         p.Model,
-			System:        p.SystemPrompt,
-			Messages:      anthropicMessages,
-			Temperature:   p.Temp,
-			MaxTokens:     p.MaxTokens,
-			TopP:          p.TopP,
-			Stream:        true,
-			Tools:         toolsPayload,
-			StopSequences: stopSeqs,
-		}
-		data, err := json.Marshal(reqBody)
-		return data, true, err
-	}
-
-	// OpenAI / Google / Custom (OpenAI-compatible)
-	type Request struct {
-		Model       string          `json:"model"`
-		Messages    []Message       `json:"messages"`
-		Temperature float64         `json:"temperature"`
-		MaxTokens   int             `json:"max_tokens"`
-		TopP        float64         `json:"top_p"`
-		Stream      bool            `json:"stream"`
-		Tools       json.RawMessage `json:"tools,omitempty"`
-		Stop        []string        `json:"stop,omitempty"`
-	}
-	var finalMessages []Message
-	if p.SystemPrompt != "" {
-		finalMessages = append(finalMessages, Message{Role: "system", Content: p.SystemPrompt})
-	}
-	finalMessages = append(finalMessages, inputMessages...)
-	reqBody := Request{
-		Model:       p.Model,
-		Messages:    finalMessages,
-		Temperature: p.Temp,
-		MaxTokens:   p.MaxTokens,
-		TopP:        p.TopP,
-		Stream:      true,
-		Tools:       rawTools,
-		Stop:        stopSeqs,
-	}
-	data, err := json.Marshal(reqBody)
-	return data, false, err
-}
-
 // splitStopSequences memecah string stop sequences yang dipisahkan koma.
 func splitStopSequences(stop string) []string {
 	var out []string
@@ -242,82 +137,68 @@ func compareName(panelID string) string {
 // Wails Events maupun SSE harness.
 func (a *App) streamCompletion(ctx context.Context, p streamParams, emit func(chunk StreamChunk)) {
 	isAnthropic := a.resolveProviderFormat(p.Provider) == "anthropic"
+	customHeaders := a.providerCustomHeaders(p.Provider) // butuh ID, bukan nama tampilan
+	name := a.providerDisplayName(p.Provider)
+	log.Printf("[CompareStream] %s -> %s (model=%s)", name, p.URL, p.Model)
 
-	if strings.HasPrefix(p.Provider, "custom_prov_") && a.db != nil {
-		var name string
-		err := a.db.QueryRow(`SELECT name FROM providers WHERE id = ?`, strings.TrimPrefix(p.Provider, "custom_")).Scan(&name)
-		if err == nil && name != "" {
-			p.Provider = name
+	x, err := a.postChat(ctx, streamHTTPClient, p, name, isAnthropic, true, customHeaders)
+	statusCode := 0
+	// finish mencatat hasil akhir ke log & riwayat lalu memberi tahu frontend,
+	// agar setiap jalur keluar selalu melakukan ketiganya.
+	finish := func(final StreamChunk, respBody string) {
+		latency := int(time.Since(x.start).Milliseconds())
+		final.PanelID, final.Done, final.Notes = p.PanelID, true, x.notes
+		final.TotalTs = final.PromptTs + final.CompTs
+		if x.headers != "" { // ada request yang benar-benar dikirim
+			a.insertHttpLog(name, p.Model, "POST", p.URL, statusCode, latency, x.headers, string(x.body), respBody)
+			a.logHistory(name, p.Model, final.PromptTs, final.CompTs, final.TotalTs, latency, final.Status, final.Error)
 		}
+		emit(final)
 	}
-
-	token := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Token), "Bearer "))
-	token = strings.TrimSpace(strings.TrimPrefix(token, "bearer "))
-
-	jsonData, _, err := a.buildStreamBody(p)
+	canceled := StreamChunk{Status: "CANCELED", Error: "Streaming dibatalkan sebelum selesai"}
 	if err != nil {
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: err.Error(), Status: "ERROR"})
-		return
-	}
-
-	log.Printf("[CompareStream] %s -> %s (model=%s)", p.Provider, p.URL, p.Model)
-
-	req, err := http.NewRequestWithContext(ctx, "POST", p.URL, bytes.NewBuffer(jsonData))
-	if err != nil {
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: "Gagal membuat request: " + err.Error(), Status: "ERROR"})
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	hdrs := "Content-Type: application/json\n"
-	if isAnthropic {
-		req.Header.Set("x-api-key", token)
-		req.Header.Set("anthropic-version", "2023-06-01")
-		hdrs += "x-api-key: " + maskToken(token) + "\nanthropic-version: 2023-06-01"
-	} else if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-		hdrs += "Authorization: Bearer " + maskToken(token)
-	} else {
-		hdrs += "Authorization: (none)"
-	}
-	hdrs += applyCustomHeaders(req, a.providerCustomHeaders(p.Provider))
-
-	start := time.Now()
-	resp, err := streamHTTPClient.Do(req)
-	latency := int(time.Since(start).Milliseconds())
-	if err != nil {
+		if ctx.Err() != nil {
+			finish(canceled, err.Error())
+			return
+		}
 		msg := "Request stream gagal: " + err.Error()
-		a.insertHttpLog(p.Provider, p.Model, "POST", p.URL, 0, latency, hdrs, string(jsonData), msg)
-		a.logHistory(p.Provider, p.Model, 0, 0, 0, latency, "ERROR", msg)
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: msg, Status: "ERROR"})
+		finish(StreamChunk{Status: "ERROR", Error: msg}, msg)
 		return
 	}
+	resp := x.resp
 	defer resp.Body.Close()
+	statusCode = resp.StatusCode
 
 	if resp.StatusCode >= 400 {
 		body, _ := io.ReadAll(resp.Body)
-		a.insertHttpLog(p.Provider, p.Model, "POST", p.URL, resp.StatusCode, latency, hdrs, string(jsonData), string(body))
-		a.logHistory(p.Provider, p.Model, 0, 0, 0, latency, fmt.Sprintf("HTTP_%d", resp.StatusCode), string(body))
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: fmt.Sprintf("HTTP Error %d: %s", resp.StatusCode, string(body)), Status: fmt.Sprintf("HTTP_%d", resp.StatusCode)})
+		finish(StreamChunk{Status: fmt.Sprintf("HTTP_%d", resp.StatusCode), Error: fmt.Sprintf("HTTP Error %d: %s", resp.StatusCode, string(body))}, string(body))
 		return
 	}
+	// Tanda hidup: server sudah menjawab walau token pertama bisa lama
+	// (model penalaran), supaya frontend tidak menganggapnya macet.
+	emit(StreamChunk{PanelID: p.PanelID})
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 
 	promptTs, compTs := 0, 0
 	finishReason := ""
+	providerErr := "" // error yang dikirim provider di dalam stream
+	sawEvent := false // ada event data berbentuk JSON yang dikenali
 	var fullText strings.Builder
 	var reasoningText strings.Builder // delta.reasoning_content (model penalaran)
 	var rawLog strings.Builder        // cuplikan baris mentah untuk diagnosa log
 	appendRaw := func(s string) {
-		if rawLog.Len() >= 64*1024 {
+		// Setelah ada teks, cuplikan cukup 64KB; sebelum itu simpan lebih banyak
+		// karena bisa jadi ini satu respons JSON utuh.
+		if limit := 64 * 1024; (fullText.Len() > 0 && rawLog.Len() >= limit) || rawLog.Len() >= 128*limit {
 			return
 		}
 		rawLog.WriteString(s)
 		rawLog.WriteString("\n")
 	}
 
+scan:
 	for scanner.Scan() {
 		if ctx.Err() != nil {
 			break
@@ -336,10 +217,24 @@ func (a *App) streamCompletion(ctx context.Context, p streamParams, emit func(ch
 			// event: baris kategorinya dipakai Anthropic; dilewati karena data JSON
 			// sudah mengandung tipe yang dibutuhkan parsers.
 		case "done":
-			// [DONE] tanda OpenAI selesai
-			continue
+			// [DONE] tanda OpenAI selesai; jangan menunggu server menutup koneksi.
+			sawEvent = true
+			break scan
 		case "data":
 			data := []byte(line.payload)
+			if line.payload == "[DONE]" { // varian tanpa spasi: "data:[DONE]"
+				sawEvent = true
+				break scan
+			}
+			var event map[string]interface{}
+			if json.Unmarshal(data, &event) == nil {
+				if _, whole := event["choices"].([]interface{}); whole || event["type"] != nil {
+					sawEvent = true
+				}
+				if providerErr = streamError(event); providerErr != "" {
+					break scan
+				}
+			}
 			if isAnthropic {
 				// Kumpulkan usage dari message_start / message_delta
 				var obj map[string]interface{}
@@ -355,6 +250,11 @@ func (a *App) streamCompletion(ctx context.Context, p streamParams, emit func(ch
 								}
 							}
 						case "message_delta":
+							if d, ok := obj["delta"].(map[string]interface{}); ok {
+								if r, ok := d["stop_reason"].(string); ok && r != "" {
+									finishReason = normalizeFinishReason(r)
+								}
+							}
 							if u, ok := obj["usage"].(map[string]interface{}); ok {
 								if v, ok := u["output_tokens"].(float64); ok {
 									compTs = int(v)
@@ -400,38 +300,56 @@ func (a *App) streamCompletion(ctx context.Context, p streamParams, emit func(ch
 		}
 	}
 
-	if err := scanner.Err(); err != nil {
-		msg := "Stream terputus: " + err.Error()
-		a.insertHttpLog(p.Provider, p.Model, "POST", p.URL, resp.StatusCode, latency, hdrs, string(jsonData), msg)
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: msg, Status: "ERROR"})
-		return
-	}
-
 	// Isi log respons: teks utuh > reasoning > cuplikan raw (diagnostik),
 	// sehingga kegagalan parsing tidak lagi tampak sebagai "(empty)".
-	respBody := fullText.String()
-	if respBody == "" {
-		respBody = reasoningText.String()
-	}
-	if respBody == "" {
-		respBody = rawLog.String()
+	respBody := func() string {
+		if fullText.Len() > 0 {
+			return fullText.String()
+		}
+		if reasoningText.Len() > 0 {
+			return reasoningText.String()
+		}
+		return rawLog.String()
 	}
 
-	finalLatency := int(time.Since(start).Milliseconds())
 	if ctx.Err() != nil {
-		msg := "Streaming dibatalkan sebelum selesai"
-		a.insertHttpLog(p.Provider, p.Model, "POST", p.URL, resp.StatusCode, finalLatency, hdrs, string(jsonData), respBody)
-		a.logHistory(p.Provider, p.Model, promptTs, compTs, promptTs+compTs, finalLatency, "CANCELED", msg)
-		emit(StreamChunk{PanelID: p.PanelID, Done: true, Error: msg, Status: "CANCELED"})
+		canceled.PromptTs, canceled.CompTs = promptTs, compTs
+		finish(canceled, respBody())
+		return
+	}
+	if providerErr != "" {
+		finish(StreamChunk{Status: "ERROR", Error: "Error dari provider: " + providerErr, PromptTs: promptTs, CompTs: compTs}, rawLog.String())
+		return
+	}
+	if err := scanner.Err(); err != nil {
+		msg := "Stream terputus: " + err.Error()
+		finish(StreamChunk{Status: "ERROR", Error: msg, PromptTs: promptTs, CompTs: compTs}, msg+"\n"+respBody())
+		return
+	}
+	if fullText.Len() == 0 {
+		// Sebagian server mengabaikan stream:true dan membalas satu JSON utuh.
+		if full := parseFullResponse([]byte(rawLog.String()), isAnthropic); full.ok {
+			if full.err != "" {
+				finish(StreamChunk{Status: "ERROR", Error: "Error dari provider: " + full.err}, rawLog.String())
+				return
+			}
+			sawEvent = true
+			if full.text != "" {
+				fullText.WriteString(full.text)
+				emit(StreamChunk{PanelID: p.PanelID, Text: full.text})
+			}
+			if full.finishReason != "" {
+				finishReason = full.finishReason
+			}
+			promptTs, compTs = max(promptTs, full.prompt), max(compTs, full.completion)
+		}
+	}
+	if !sawEvent {
+		finish(StreamChunk{Status: "ERROR", Error: "Respons server bukan stream chat yang dikenali (lihat HTTP Logs)"}, rawLog.String())
 		return
 	}
 
-	a.insertHttpLog(p.Provider, p.Model, "POST", p.URL, resp.StatusCode, finalLatency, hdrs, string(jsonData), respBody)
-	a.logHistory(p.Provider, p.Model, promptTs, compTs, promptTs+compTs, finalLatency, "SUCCESS", "")
-	emit(StreamChunk{
-		PanelID: p.PanelID, Done: true, Status: "SUCCESS", FinishReason: finishReason,
-		PromptTs: promptTs, CompTs: compTs, TotalTs: promptTs + compTs,
-	})
+	finish(StreamChunk{Status: "SUCCESS", FinishReason: finishReason, PromptTs: promptTs, CompTs: compTs}, respBody())
 }
 
 // CompareStream adalah method binding Wails yang memancarkan stream via
@@ -442,13 +360,39 @@ func (a *App) CompareStream(panelID string, provider string, url string, token s
 		SystemPrompt: systemPrompt, MessagesJSON: messagesJSON, Temp: temp,
 		MaxTokens: maxTokens, TopP: topP, ToolsJSON: toolsJSON, StopSequences: stopSequences,
 	}
-	ctx := a.ctx
-	if ctx == nil {
-		ctx = context.Background()
+	parent := a.ctx
+	if parent == nil {
+		parent = context.Background()
 	}
+	ctx, cancel := context.WithCancel(parent)
+	a.streamMu.Lock()
+	if a.streams == nil {
+		a.streams = map[string]context.CancelFunc{}
+	}
+	a.streams[panelID] = cancel
+	a.streamMu.Unlock()
+
 	go func() {
+		defer func() {
+			a.streamMu.Lock()
+			delete(a.streams, panelID)
+			a.streamMu.Unlock()
+			cancel()
+		}()
 		a.streamCompletion(ctx, p, func(chunk StreamChunk) {
 			runtime.EventsEmit(a.ctx, compareName(panelID), chunk)
 		})
 	}()
+}
+
+// CancelStream membatalkan stream Compare yang sedang berjalan. panelID harus
+// unik per pengiriman agar potongan stream lama tidak masuk ke giliran baru.
+func (a *App) CancelStream(panelID string) bool {
+	a.streamMu.Lock()
+	defer a.streamMu.Unlock()
+	cancel, ok := a.streams[panelID]
+	if ok {
+		cancel()
+	}
+	return ok
 }

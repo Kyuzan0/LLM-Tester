@@ -20,7 +20,9 @@ Source directory: `D:\laragon\www\app\LLM Tester`
 LLM Tester adalah aplikasi desktop berbasis Go dan Wails untuk menguji berbagai model LLM (Large Language Models) dari berbagai provider seperti OpenAI, Anthropic, Google (Gemini), dan custom endpoint. Aplikasi menyajikan antarmuka pengguna interaktif dan melacak riwayat permintaan serta metrik performa.
 
 - `app.go` — Backend logika aplikasi, integrasi Wails, inisialisasi DB (dengan migrasi `PRAGMA user_version`), dan HTTP client untuk memanggil API LLM.
-- `harness.go` — HTTP harness dev (loopback `127.0.0.1:34721`); membungkus method `App` sebagai JSON-RPC via refleksi agar browser eksternal tetap bisa memanggil backend. Mati dengan env `LLM_DISABLE_HARNESS=1`.
+- `chat_request.go` — Penyusunan & pengiriman request chat untuk Tester dan Compare, termasuk penyesuaian parameter yang ditolak model (dibaca dari pesan error provider; **jangan** membuat daftar nama model).
+- `stream.go` — Streaming Compare dan pembatalannya (`CancelStream`).
+- `harness.go` — HTTP harness dev (loopback `127.0.0.1:34721`); membungkus method `App` sebagai JSON-RPC via refleksi agar browser eksternal tetap bisa memanggil backend. Hanya dikompilasi di mode dev (`//go:build !production`; `harness_prod.go` = no-op) karena mengekspos API key terdekripsi. Mati dengan env `LLM_DISABLE_HARNESS=1`.
 - `frontend/` — Frontend berbasis Vanilla TypeScript dan Vite.
 - `frontend/src/main.ts` — Entry point utama frontend, mengatur layout UI dengan Tailwind CSS dan logika interaksi DOM.
 - `frontend/src/services/api.ts` — Adapter transport: memilih binder native `window.go` (di WebView2 asli) ATAU fallback HTTP harness (`fetch`) saat dibuka di browser eksternal.
@@ -81,9 +83,12 @@ Entry changelog ditulis dalam Bahasa Indonesia, singkat namun informatif.
 ### Frontend
 
 - Gunakan Tailwind CSS utility classes untuk styling. UI banyak menggunakan tema gelap (dark mode) dengan warna dominan seperti `#111111`, `#1a1c1c`, `#333333`, dan teks kontras.
+- Tampilan **harus berfungsi tanpa internet**: Tailwind dikompilasi saat build (`frontend/tailwind.config.mjs`), font lewat `@fontsource-variable`. Jangan memuat skrip, font, atau CSS dari CDN. Nama class harus utuh di kode sumber agar ikut dikompilasi.
+- Ikon memakai `icon('nama', ukuran)` dari `frontend/src/icons.ts`; satu SVG per ikon di `frontend/src/assets/icons` (viewBox 24, `currentColor`). Tombol berisi ikon saja wajib punya `title`. Untuk status sementara di tombol pakai `setButton`, lalu kembalikan `innerHTML` semula.
 - DOM dimanipulasi secara langsung (Vanilla JS/TS), bukan dengan framework modern seperti React atau Vue.
 - Interaksi dengan backend **selalu lewat adapter** `frontend/src/services/api.ts`, bukan impor panggilan langsung ke `wailsjs`. Adapter memilih transport (binder native vs HTTP harness).
 - Navigasi halaman/tampilan diatur melalui state/classes CSS (`view.active`, `display: none/flex`).
+- Nama model **jangan di-hardcode**. Daftar model selalu dari endpoint `/models` provider lewat `frontend/src/services/models.ts` (dengan cache). API key diambil lewat `resolveToken(provider)`, jangan membaca kolom token langsung untuk provider lain.
 - Output markdown dari LLM **wajib disanitasi** dengan DOMPurify sebelum dimasukkan ke `innerHTML`.
 
 ### Data dan Runtime
@@ -122,7 +127,8 @@ Detail: `docs/browser-dev.md`.
 ### Catatan penting bagi agent
 
 - Transport dipilih di `frontend/src/services/api.ts`: binder `window.go` HANYA
-  dipakai saat `navigator.userAgent` mengandung `wails` (WebView2 asli). Di browser
+  dipakai saat jembatan webview asli ada (`chrome.webview` / `webkit.messageHandlers`).
+  Jangan memakai `navigator.userAgent`: Wails hanya mengubah header request. Di browser
   eksternal, selalu memakai harness HTTP — stabil dan bebas race hydration.
   Jangan mengubah kembali ke impor `wailsjs` langsung tanpa lewat adapter.
 - Error `TypeError ... (reading 'nodes')` di `wails/ipc.js` adalah noise internal
@@ -155,6 +161,13 @@ wails dev
 # Build binary produksi
 npm run build   # = wails build
 ```
+
+## Rilis
+
+- **`CHANGELOG.md` adalah satu-satunya sumber nomor versi** (`scripts/changelog.mjs`). Jangan menulis nomor versi di kode; di frontend pakai `__APP_VERSION__`. `productVersion` di `wails.json` disinkronkan oleh `npm run build:release`.
+- **Push ke `main` dengan versi baru di `CHANGELOG.md` langsung membuat GitHub Release publik** (`.github/workflows/build.yml`). Jangan push tanpa persetujuan pengguna.
+- Perubahan yang belum siap dirilis ditulis di bawah judul `## [Unreleased]`; judul itu diabaikan oleh rilis.
+- Catatan rilis mencakup semua versi sejak rilis terakhir.
 
 ## Changelog Location
 

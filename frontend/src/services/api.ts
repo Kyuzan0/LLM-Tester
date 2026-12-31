@@ -13,10 +13,18 @@ export const HARNESS_URL = 'http://127.0.0.1:34721/api/rpc';
 function hasBinder(): boolean {
   const g = (window as any)?.go?.main?.App;
   if (typeof g === 'undefined') return false;
-  // Di WebView2 asli, userAgent memuat "wails" dan binder stabil dipakai.
   // Di browser eksternal, window.go disuntikkan Wails tetapi rawan race
   // hydration saat load; lebih stabil memakai harness HTTP (rpc).
-  return /wails/i.test(navigator.userAgent) && typeof g.SendRequest === 'function';
+  return isNativeWebView() && typeof g.SendRequest === 'function';
+}
+
+// isNativeWebView mendeteksi jembatan pesan milik webview asli, objek yang sama
+// dengan yang dipakai ipc.js Wails. Jangan memakai navigator.userAgent: Wails
+// hanya menambahkan "wails.io" ke header request, bukan ke nilai di JavaScript.
+function isNativeWebView(): boolean {
+  const w = window as any;
+  return typeof w.chrome?.webview?.postMessage === 'function' // Windows
+    || typeof w.webkit?.messageHandlers?.external?.postMessage === 'function'; // macOS/Linux
 }
 
 async function rpc<T = any>(method: string, args: any[] = []): Promise<T> {
@@ -175,6 +183,7 @@ interface CompareChunk {
   error?: string;
   status?: string;
   finish_reason?: string;
+  notes?: string[];
   prompt_tokens?: number;
   completion_tokens?: number;
   total_tokens?: number;
@@ -189,6 +198,7 @@ function binderCompareStream(
   onChunk: (text: string) => void,
   onDone: (final: CompareChunk) => void,
 ): Promise<boolean> {
+  if (!hasBinder()) return Promise.resolve(false);
   const goApp = (window as any)?.go?.main?.App;
   if (typeof goApp?.CompareStream !== 'function') return Promise.resolve(false);
 
@@ -248,14 +258,48 @@ function binderCompareStream(
   });
 }
 
+// Controller untuk stream lewat harness, agar bisa dibatalkan seperti jalur binder.
+const sseControllers = new Map<string, AbortController>();
+
+export async function cancelCompareStream(panelID: string): Promise<void> {
+  sseControllers.get(panelID)?.abort();
+  if (hasBinder()) await Binder.CancelStream(panelID);
+}
+
 // Mengirim panjang stream via SSE harness (fetch + reader).
 async function sseCompareStream(
   args: CompareStreamArgs,
   onChunk: (text: string) => void,
   onDone: (final: CompareChunk) => void,
 ): Promise<void> {
+  const controller = new AbortController();
+  sseControllers.set(args.panelID, controller);
+  let finished = false;
+  const finishOnce = (final: CompareChunk) => {
+    if (finished) return;
+    finished = true;
+    onDone(final);
+  };
+  try {
+    await readCompareSSE(args, controller.signal, onChunk, finishOnce);
+  } catch (e) {
+    finishOnce(controller.signal.aborted
+      ? { done: true, error: 'Streaming dibatalkan sebelum selesai', status: 'CANCELED' }
+      : { done: true, error: 'Koneksi ke harness gagal: ' + String(e), status: 'ERROR' });
+  } finally {
+    sseControllers.delete(args.panelID);
+  }
+}
+
+async function readCompareSSE(
+  args: CompareStreamArgs,
+  signal: AbortSignal,
+  onChunk: (text: string) => void,
+  onDone: (final: CompareChunk) => void,
+): Promise<void> {
   const resp = await fetch(COMPARE_SSE_URL, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       panel_id: args.panelID,
@@ -279,7 +323,6 @@ async function sseCompareStream(
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
-  let deliveredDone = false;
   try {
     // eslint-disable-next-line no-constant-condition
     while (true) {
@@ -296,7 +339,6 @@ async function sseCompareStream(
         try {
           const chunk = JSON.parse(dataLine.slice(5).trim()) as CompareChunk;
           if (chunk.done) {
-            deliveredDone = true;
             onDone(chunk);
             return;
           }
@@ -308,12 +350,10 @@ async function sseCompareStream(
     }
   } finally {
     reader.releaseLock();
-    // Stream berakhir tanpa sinyal "done" (koneksi putus mendadak): laporkan
-    // sebagai error agar pemanggil tidak menggantung selamanya.
-    if (!deliveredDone) {
-      onDone({ done: true, error: 'Stream berakhir tanpa sinyal selesai', status: 'ERROR' });
-    }
   }
+  // Stream berakhir tanpa sinyal "done" (koneksi putus mendadak): laporkan
+  // sebagai error agar pemanggil tidak menggantung selamanya.
+  onDone({ done: true, error: 'Stream berakhir tanpa sinyal selesai', status: 'ERROR' });
 }
 
 export async function compareStream(

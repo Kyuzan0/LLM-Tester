@@ -63,7 +63,8 @@ Detail lengkap: lihat `docs/browser-dev.md`.
 
 ### Hentikan harness (opsional)
 
-Harness hanya membuka port loopback. Nonaktifkan dengan env saat menjalankan app:
+Harness hanya ada di mode dev (`wails dev`) dan hanya membuka port loopback;
+build produksi (`wails build`) tidak menyertakannya. Untuk mematikannya saat dev:
 
 ```bash
 set LLM_DISABLE_HARNESS=1
@@ -94,8 +95,8 @@ go test ./...
 gofmt -l .
 go vet ./...
 
-# Build frontend
-cd frontend && npm run build
+# Test & build frontend
+cd frontend && npm test && npm run build
 ```
 
 ## Build (Produksi)
@@ -107,6 +108,28 @@ wails build
 ```
 
 Hasil binary: `build/bin/llm_tester.exe`.
+
+## Rilis
+
+Unduhan ada di [halaman Releases](https://github.com/Kyuzan0/LLM-Tester/releases):
+`..._setup.exe` (installer) atau `llm_tester_vX.Y.Z.exe` (portable). Keduanya
+belum ditandatangani, jadi Windows SmartScreen bisa menampilkan peringatan;
+cocokkan berkas dengan `SHA256SUMS.txt` bila ragu.
+
+Cara merilis versi baru:
+
+1. Tambahkan `## [X.Y.Z] - YYYY-MM-DD` di bagian teratas `CHANGELOG.md`.
+2. Push ke `main`.
+
+GitHub Actions (`.github/workflows/build.yml`) menjalankan test, membangun exe dan
+installer, lalu membuat release `vX.Y.Z` bila versi itu belum ada. Push tanpa versi
+baru hanya diuji dan dibangun; hasilnya bisa diunduh dari halaman Actions.
+
+Membangun berkas rilis secara lokal (installer butuh NSIS: `winget install NSIS.NSIS`):
+
+```bash
+npm run build:release
+```
 
 ## Dokumentasi
 

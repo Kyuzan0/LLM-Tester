@@ -1,4 +1,49 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap');
+@import '@fontsource-variable/inter/index.css';
+@import '@fontsource-variable/jetbrains-mono/index.css';
+
+@tailwind base;
+@tailwind components;
+
+/* Ikon SVG dari icons.ts */
+.icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: -0.2em;
+}
+
+.icon-spin {
+  animation: icon-spin 0.9s linear infinite;
+}
+
+@keyframes icon-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Fokus keyboard yang jelas di semua kontrol */
+:is(button, a, select, summary, [role="button"]):focus-visible {
+  outline: 2px solid #a3c9ff;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; }
+  .icon-spin { animation-duration: 3s; }
+}
+
+/* Custom scrollbar for developer vibe */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #404752; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #717783; }
+
+/* Focus styles for inputs */
+.dev-input:focus-within { border-bottom: 2px solid #a3c9ff !important; padding-bottom: 7px; }
+
+.code-syntax .keyword { color: #c678dd; }
+.code-syntax .string { color: #98c379; }
+.code-syntax .comment { color: #5c6370; }
+.code-syntax .function { color: #61afef; }
+.code-syntax .number { color: #d19a66; }
 
 /* Basic resets and base styles handled by Tailwind, these are specific component styles */
 
@@ -40,7 +85,7 @@
 }
 
 .markdown-body code {
-  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-family: 'JetBrains Mono Variable', 'Consolas', monospace;
   background-color: #1e1e1e;
   padding: 2px 4px;
   border-radius: 4px;
@@ -52,14 +97,14 @@
 }
 
 #json-code {
-  font-family: 'JetBrains Mono', 'Consolas', monospace;
+  font-family: 'JetBrains Mono Variable', 'Consolas', monospace;
   font-size: 13px;
   color: #a7f3d0;
   white-space: pre-wrap;
 }
 
 .error {
-  color: #ba1a1a; /* Match Stitch error color */
+  color: #ff6b6b; /* cukup kontras di latar gelap */
 }
 
 /* Loader */
@@ -74,3 +119,6 @@
   50% { opacity: 1; }
   100% { opacity: 0.6; }
 }
+
+/* Utilities terakhir agar tetap mengalahkan gaya komponen di atas. */
+@tailwind utilities;

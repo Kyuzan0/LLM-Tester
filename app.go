@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -10,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -37,8 +37,57 @@ var (
 	cachedKey []byte
 )
 
+// errKeyringUnavailable menandai kegagalan MEMBACA keyring (bukan "tidak ada"),
+// sehingga kunci yang asli mungkin masih ada tetapi sedang tak terjangkau.
+var errKeyringUnavailable = errors.New("keyring OS tidak dapat dibaca")
+
+// parseMasterKey mengurai kunci 32-byte yang disimpan sebagai hex.
+func parseMasterKey(secret string) ([]byte, bool) {
+	buf, err := hex.DecodeString(strings.TrimSpace(secret))
+	if err != nil || len(buf) != 32 {
+		return nil, false
+	}
+	return buf, true
+}
+
+// readKeyringKey membaca kunci dari keyring. Hasil (nil, nil) berarti keyring
+// berfungsi tetapi belum menyimpan kunci yang valid.
+func readKeyringKey() ([]byte, error) {
+	secret, err := keyring.Get(keyringService, keyringAccount)
+	if errors.Is(err, keyring.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errKeyringUnavailable, err)
+	}
+	key, _ := parseMasterKey(secret)
+	return key, nil
+}
+
+// readFileKey membaca kunci fallback; (nil, nil) bila file belum ada.
+func readFileKey() ([]byte, error) {
+	path, err := secureKeyPath()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	key, ok := parseMasterKey(string(data))
+	if !ok {
+		return nil, fmt.Errorf("file kunci fallback rusak: %s", path)
+	}
+	return key, nil
+}
+
 // masterKey mendapatkan kunci enkripsi 32-byte. Prioritas: OS keyring.
 // Bila keyring tidak tersedia (mis. headless), fallback ke file dengan mode 0600.
+// Bila keyring gagal dibaca, isinya TIDAK ditimpa: kunci lama di sana masih
+// dibutuhkan untuk membuka API key yang sudah tersimpan.
 func masterKey() ([]byte, error) {
 	secretMu.Lock()
 	defer secretMu.Unlock()
@@ -46,44 +95,37 @@ func masterKey() ([]byte, error) {
 		return cachedKey, nil
 	}
 
-	readKey := func(secret string) ([]byte, bool) {
-		data := []byte(secret)
-		if len(data) == 64 {
-			buf, err := hex.DecodeString(secret)
-			if err == nil {
-				return buf, true
-			}
-		}
-		return nil, false
+	key, keyringErr := readKeyringKey()
+	if key != nil {
+		cachedKey = key
+		return key, nil
 	}
-
-	if secret, err := keyring.Get(keyringService, keyringAccount); err == nil {
-		if buf, ok := readKey(secret); ok {
-			cachedKey = buf
-			return buf, nil
-		}
-	}
-
-	// Fallback file.
-	path, err := secureKeyPath()
+	key, err := readFileKey()
 	if err != nil {
 		return nil, err
 	}
-	if data, err := os.ReadFile(path); err == nil {
-		if buf, ok := readKey(string(data)); ok {
-			cachedKey = buf
-			return buf, nil
+	if key != nil {
+		// Jangan di-cache saat keyring gagal, agar kunci keyring dipakai
+		// lagi begitu keyring pulih.
+		if keyringErr == nil {
+			cachedKey = key
 		}
+		return key, nil
 	}
 
 	// Buat kunci baru bila belum ada.
-	key := make([]byte, 32)
+	key = make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
 	encoded := hex.EncodeToString(key)
-
-	// Simpan ke keyring; gagal → ukur file.
+	if keyringErr != nil {
+		log.Printf("%v; memakai file kunci fallback", keyringErr)
+		if err := writeSecureKeyFile(encoded); err != nil {
+			return nil, err
+		}
+		return key, nil
+	}
 	if err := keyring.Set(keyringService, keyringAccount, encoded); err != nil {
 		if werr := writeSecureKeyFile(encoded); werr != nil {
 			return nil, werr
@@ -91,6 +133,31 @@ func masterKey() ([]byte, error) {
 	}
 	cachedKey = key
 	return key, nil
+}
+
+// decryptionKeys mengembalikan semua kunci yang mungkin dipakai saat enkripsi
+// (keyring lalu file fallback) tanpa pernah membuat kunci baru.
+func decryptionKeys() ([][]byte, error) {
+	secretMu.Lock()
+	defer secretMu.Unlock()
+	var keys [][]byte
+	var keyringErr error
+	if len(cachedKey) > 0 {
+		keys = append(keys, cachedKey)
+	} else {
+		var key []byte
+		if key, keyringErr = readKeyringKey(); key != nil {
+			cachedKey = key
+			keys = append(keys, key)
+		}
+	}
+	fileKey, err := readFileKey()
+	if err != nil {
+		log.Printf("Gagal membaca kunci fallback: %v", err)
+	} else if fileKey != nil {
+		keys = append(keys, fileKey)
+	}
+	return keys, keyringErr
 }
 
 func secureKeyPath() (string, error) {
@@ -138,15 +205,15 @@ func encryptSecret(plain string) (string, error) {
 	return base64.RawStdEncoding.EncodeToString(out), nil
 }
 
-// decryptSecret membalikkan encryptSecret.
-func decryptSecret(encoded string) (string, error) {
-	if encoded == "" {
-		return "", nil
-	}
-	key, err := masterKey()
-	if err != nil {
-		return "", err
-	}
+// looksEncrypted memeriksa apakah nilai berbentuk keluaran encryptSecret:
+// base64 dari nonce (12) + minimal 1 byte isi + tag GCM (16).
+func looksEncrypted(value string) bool {
+	data, err := base64.RawStdEncoding.DecodeString(value)
+	return err == nil && len(data) >= 12+1+16
+}
+
+// openSecret membuka nonce||ciphertext dengan satu kunci.
+func openSecret(key, data []byte) (string, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return "", err
@@ -155,20 +222,37 @@ func decryptSecret(encoded string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, err := base64.RawStdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", err
-	}
 	ns := gcm.NonceSize()
 	if len(data) < ns {
 		return "", fmt.Errorf("ciphertext terlalu pendek")
 	}
-	nonce, ciphertext := data[:ns], data[ns:]
-	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
+	plain, err := gcm.Open(nil, data[:ns], data[ns:], nil)
 	if err != nil {
 		return "", err
 	}
 	return string(plain), nil
+}
+
+// decryptSecret membalikkan encryptSecret. Error membungkus
+// errKeyringUnavailable bila kegagalan mungkin hanya karena keyring tak terbaca.
+func decryptSecret(encoded string) (string, error) {
+	if encoded == "" {
+		return "", nil
+	}
+	data, err := base64.RawStdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	keys, keyringErr := decryptionKeys()
+	for _, key := range keys {
+		if plain, err := openSecret(key, data); err == nil {
+			return plain, nil
+		}
+	}
+	if keyringErr != nil {
+		return "", keyringErr
+	}
+	return "", errors.New("tidak ada kunci yang cocok untuk membuka secret")
 }
 
 // App struct
@@ -176,6 +260,12 @@ type App struct {
 	ctx      context.Context
 	db       *sql.DB
 	presetMu sync.Mutex // melindungi operasi baca-ubah-tulis presets.json
+
+	tweakMu sync.Mutex
+	tweaks  map[string]paramTweaks // penyesuaian parameter per URL+model
+
+	streamMu sync.Mutex
+	streams  map[string]context.CancelFunc // stream Compare yang sedang berjalan
 }
 
 // httpClient dipakai untuk semua panggilan keluar, memiliki timeout agar
@@ -205,7 +295,8 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.initDB()
 	// Ekspose backend sebagai HTTP lokal untuk mode web/dev (loopback).
-	a.StartHarnessServer()
+	// No-op pada build produksi (lihat harness_prod.go).
+	a.startHarnessServer()
 }
 
 func (a *App) initDB() {
@@ -330,14 +421,33 @@ func runMigrations(db *sql.DB) error {
 		if userVersion >= m.version {
 			continue
 		}
-		for _, q := range m.query {
-			if _, err := db.Exec(q); err != nil {
-				return fmt.Errorf("migration v%d: %v", m.version, err)
-			}
+		if err := applyMigration(db, m.version, m.query); err != nil {
+			return err
 		}
-		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, m.version)); err != nil {
-			return fmt.Errorf("set user_version %d: %v", m.version, err)
+	}
+	return nil
+}
+
+// applyMigration menjalankan satu revisi beserta kenaikan versinya dalam satu
+// transaksi, sehingga proses yang terputus tidak meninggalkan skema setengah jadi.
+func applyMigration(db *sql.DB, version int, queries []string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("migration v%d: %v", version, err)
+	}
+	defer tx.Rollback()
+	for _, q := range queries {
+		// Kolom yang sudah ada berarti revisi ini pernah terputus di versi
+		// aplikasi lama (sebelum memakai transaksi); aman untuk dilanjutkan.
+		if _, err := tx.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			return fmt.Errorf("migration v%d: %v", version, err)
 		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, version)); err != nil {
+		return fmt.Errorf("set user_version %d: %v", version, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("migration v%d: %v", version, err)
 	}
 	return nil
 }
@@ -350,21 +460,12 @@ type Message struct {
 	Name       string          `json:"name,omitempty"`
 }
 
-type ChatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []Message       `json:"messages"`
-	Temperature float64         `json:"temperature"`
-	MaxTokens   int             `json:"max_tokens"`
-	TopP        float64         `json:"top_p"`
-	Stream      bool            `json:"stream"`
-	Tools       json.RawMessage `json:"tools,omitempty"`
-	Stop        []string        `json:"stop,omitempty"`
-}
-
 type LLMResponse struct {
 	Success bool   `json:"success"`
 	Data    string `json:"data"`
 	Error   string `json:"error"`
+	// Notes berisi hal yang perlu diketahui pengguna walau operasi berhasil.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // convertToolsToAnthropic mengonversi array tools format OpenAI
@@ -412,217 +513,45 @@ func convertToolsToAnthropic(raw json.RawMessage) (json.RawMessage, bool) {
 
 // SendRequest sends a request to the LLM API and returns the raw JSON response
 func (a *App) SendRequest(provider string, url string, token string, model string, systemPrompt string, messagesJSON string, temp float64, maxTokens int, topP float64, toolsJSON string, stopSequences string) LLMResponse {
-	actualFormat := a.resolveProviderFormat(provider)
-	
-	// Convert provider ID to provider Name for cleaner logging
-	if strings.HasPrefix(provider, "custom_prov_") && a.db != nil {
-		var name string
-		dbID := strings.TrimPrefix(provider, "custom_")
-		err := a.db.QueryRow(`SELECT name FROM providers WHERE id = ?`, dbID).Scan(&name)
-		if err == nil && name != "" {
-			provider = name
-		}
+	isAnthropic := a.resolveProviderFormat(provider) == "anthropic"
+	customHeaders := a.providerCustomHeaders(provider) // butuh ID, bukan nama tampilan
+	name := a.providerDisplayName(provider)
+	log.Printf("[SendRequest] Provider: %s, URL: %s, Model: %s", name, url, model)
+
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	
-	var jsonData []byte
-	var err error
-
-	token = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(token), "Bearer "))
-	token = strings.TrimSpace(strings.TrimPrefix(token, "bearer "))
-	log.Printf("[SendRequest] Provider: %s, URL: %s, Model: %s", provider, url, model)
-	log.Printf("[SendRequest] Token length: %d", len(token))
-
-	var rawTools json.RawMessage
-	if toolsJSON != "" {
-		rawTools = json.RawMessage(toolsJSON)
-	}
-
-	// Parse incoming messages JSON (which is always in OpenAI format)
-	var inputMessages []Message
-	if messagesJSON != "" {
-		err := json.Unmarshal([]byte(messagesJSON), &inputMessages)
-		if err != nil {
-			return LLMResponse{Success: false, Error: "Gagal memparsing messages JSON: " + err.Error()}
-		}
-	}
-
-	if actualFormat == "anthropic" {
-		// Anthropic Format
-		type AnthropicMessage struct {
-			Role    string      `json:"role"`
-			Content interface{} `json:"content"`
-		}
-		type AnthropicRequest struct {
-			Model         string             `json:"model"`
-			System        string             `json:"system,omitempty"`
-			Messages      []AnthropicMessage `json:"messages"`
-			Temperature   float64            `json:"temperature"`
-			MaxTokens     int                `json:"max_tokens"`
-			TopP          float64            `json:"top_p"`
-			Stream        bool               `json:"stream"`
-			Tools         json.RawMessage    `json:"tools,omitempty"`
-			StopSequences []string           `json:"stop_sequences,omitempty"`
-		}
-
-		// Parse stop sequences
-		var stopSeqs []string
-		if stopSequences != "" {
-			for _, s := range strings.Split(stopSequences, ",") {
-				s = strings.TrimSpace(s)
-				if s != "" {
-					stopSeqs = append(stopSeqs, s)
-				}
-			}
-		}
-
-		var anthropicMessages []AnthropicMessage
-		for _, msg := range inputMessages {
-			if msg.Role == "user" {
-				anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "user", Content: msg.Content})
-			} else if msg.Role == "assistant" {
-				if len(msg.ToolCalls) > 0 && string(msg.ToolCalls) != "null" {
-					var calls []struct {
-						Id       string `json:"id"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					}
-					if err := json.Unmarshal(msg.ToolCalls, &calls); err == nil {
-						var toolUses []map[string]interface{}
-						for _, call := range calls {
-							var args map[string]interface{}
-							json.Unmarshal([]byte(call.Function.Arguments), &args)
-							toolUses = append(toolUses, map[string]interface{}{
-								"type":  "tool_use",
-								"id":    call.Id,
-								"name":  call.Function.Name,
-								"input": args,
-							})
-						}
-						anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "assistant", Content: toolUses})
-					}
-				} else {
-					anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "assistant", Content: msg.Content})
-				}
-			} else if msg.Role == "tool" {
-				// Anthropic requires tool_result inside a user message
-				toolResult := map[string]interface{}{
-					"type":        "tool_result",
-					"tool_use_id": msg.ToolCallID,
-					"content":     msg.Content,
-				}
-				anthropicMessages = append(anthropicMessages, AnthropicMessage{Role: "user", Content: []interface{}{toolResult}})
-			}
-		}
-
-		// Konversi tools dari format OpenAI ke format Anthropic bila ada.
-		toolsPayload := rawTools
-		if len(rawTools) > 0 {
-			if converted, ok := convertToolsToAnthropic(rawTools); ok {
-				toolsPayload = converted
-			}
-		}
-
-		reqBody := AnthropicRequest{
-			Model:         model,
-			System:        systemPrompt,
-			Messages:      anthropicMessages,
-			Temperature:   temp,
-			MaxTokens:     maxTokens,
-			TopP:          topP,
-			Stream:        false,
-			Tools:         toolsPayload,
-			StopSequences: stopSeqs,
-		}
-		jsonData, err = json.Marshal(reqBody)
-	} else {
-		// OpenAI / Google (OpenAI Compatible) / Custom Format
-		// Parse stop sequences
-		var stopSeqs []string
-		if stopSequences != "" {
-			for _, s := range strings.Split(stopSequences, ",") {
-				s = strings.TrimSpace(s)
-				if s != "" {
-					stopSeqs = append(stopSeqs, s)
-				}
-			}
-		}
-
-		// If system prompt is provided, prepend it
-		var finalMessages []Message
-		if systemPrompt != "" {
-			finalMessages = append(finalMessages, Message{Role: "system", Content: systemPrompt})
-		}
-		finalMessages = append(finalMessages, inputMessages...)
-
-		reqBody := ChatRequest{
-			Model:       model,
-			Messages:    finalMessages,
-			Temperature: temp,
-			MaxTokens:   maxTokens,
-			TopP:        topP,
-			Stream:      false,
-			Tools:       rawTools,
-			Stop:        stopSeqs,
-		}
-		jsonData, err = json.Marshal(reqBody)
-	}
-
+	x, err := a.postChat(ctx, httpClient, streamParams{
+		Provider: provider, URL: url, Token: token, Model: model,
+		SystemPrompt: systemPrompt, MessagesJSON: messagesJSON, Temp: temp,
+		MaxTokens: maxTokens, TopP: topP, ToolsJSON: toolsJSON, StopSequences: stopSequences,
+	}, name, isAnthropic, false, customHeaders)
 	if err != nil {
-		log.Printf("[SendRequest] Error marshaling JSON: %v", err)
-		return LLMResponse{Success: false, Error: fmt.Sprintf("Failed to marshal request: %v", err)}
-	}
-
-	log.Printf("[SendRequest] Payload: %s", string(jsonData))
-
-	req, err := http.NewRequestWithContext(a.ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		log.Printf("[SendRequest] Error creating request: %v", err)
-		return LLMResponse{Success: false, Error: fmt.Sprintf("Failed to create request: %v", err)}
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-
-	hdrs := "Content-Type: application/json\n"
-	if actualFormat == "anthropic" {
-		req.Header.Set("x-api-key", token)
-		req.Header.Set("anthropic-version", "2023-06-01")
-		hdrs += "x-api-key: " + maskToken(token) + "\nanthropic-version: 2023-06-01"
-	} else if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-		hdrs += "Authorization: Bearer " + maskToken(token)
-	} else {
-		hdrs += "Authorization: (none)"
-	}
-	hdrs += applyCustomHeaders(req, a.providerCustomHeaders(provider))
-
-	startTime := time.Now()
-	resp, err := httpClient.Do(req)
-	latency := int(time.Since(startTime).Milliseconds())
-
-	if err != nil {
-		log.Printf("[SendRequest] HTTP request failed: %v", err)
-		a.insertHttpLog(provider, model, "POST", url, 0, latency, hdrs, string(jsonData), err.Error())
-		a.logHistory(provider, model, 0, 0, 0, latency, "ERROR", err.Error())
+		if x.headers == "" { // gagal sebelum ada yang dikirim
+			return LLMResponse{Success: false, Error: err.Error()}
+		}
+		latency := int(time.Since(x.start).Milliseconds())
+		a.insertHttpLog(name, model, "POST", url, 0, latency, x.headers, string(x.body), err.Error())
+		a.logHistory(name, model, 0, 0, 0, latency, "ERROR", err.Error())
 		return LLMResponse{Success: false, Error: fmt.Sprintf("Request failed: %v", err)}
 	}
-	defer resp.Body.Close()
+	defer x.resp.Body.Close()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := io.ReadAll(x.resp.Body)
+	// Diukur setelah body selesai dibaca: header bisa tiba jauh lebih dulu.
+	latency := int(time.Since(x.start).Milliseconds())
 	if err != nil {
-		log.Printf("[SendRequest] Failed to read response body: %v", err)
-		a.insertHttpLog(provider, model, "POST", url, resp.StatusCode, latency, hdrs, string(jsonData), err.Error())
-		a.logHistory(provider, model, 0, 0, 0, latency, "ERROR", err.Error())
+		a.insertHttpLog(name, model, "POST", url, x.resp.StatusCode, latency, x.headers, string(x.body), err.Error())
+		a.logHistory(name, model, 0, 0, 0, latency, "ERROR", err.Error())
 		return LLMResponse{Success: false, Error: fmt.Sprintf("Failed to read response: %v", err)}
 	}
+	log.Printf("[SendRequest] Response Status: %d, Body Length: %d", x.resp.StatusCode, len(bodyBytes))
+	a.insertHttpLog(name, model, "POST", url, x.resp.StatusCode, latency, x.headers, string(x.body), string(bodyBytes))
 
-	log.Printf("[SendRequest] Response Status: %d, Body Length: %d", resp.StatusCode, len(bodyBytes))
-	a.insertHttpLog(provider, model, "POST", url, resp.StatusCode, latency, hdrs, string(jsonData), string(bodyBytes))
-
-	if resp.StatusCode >= 400 {
-		a.logHistory(provider, model, 0, 0, 0, latency, fmt.Sprintf("HTTP_%d", resp.StatusCode), string(bodyBytes))
-		return LLMResponse{Success: false, Error: fmt.Sprintf("HTTP Error %d: %s", resp.StatusCode, string(bodyBytes)), Data: string(bodyBytes)}
+	if x.resp.StatusCode >= 400 {
+		a.logHistory(name, model, 0, 0, 0, latency, fmt.Sprintf("HTTP_%d", x.resp.StatusCode), string(bodyBytes))
+		return LLMResponse{Success: false, Error: fmt.Sprintf("HTTP Error %d: %s", x.resp.StatusCode, string(bodyBytes)), Data: string(bodyBytes), Notes: x.notes}
 	}
 
 	// Try to parse tokens
@@ -655,15 +584,17 @@ func (a *App) SendRequest(provider string, url string, token string, model strin
 		}
 	}
 
-	a.logHistory(provider, model, promptTokens, compTokens, totalTokens, latency, "SUCCESS", "")
-	return LLMResponse{Success: true, Data: string(bodyBytes)}
+	a.logHistory(name, model, promptTokens, compTokens, totalTokens, latency, "SUCCESS", "")
+	return LLMResponse{Success: true, Data: string(bodyBytes), Notes: x.notes}
 }
 
 // FetchModels sends a GET request to the models endpoint.
 // provider digunakan untuk menentukan skema autentikasi (Anthropic vs Bertanda).
 func (a *App) FetchModels(provider string, url string, token string) LLMResponse {
 	actualFormat := a.resolveProviderFormat(provider)
-	
+	// Dimuat sebelum `provider` diganti nama tampilan, karena pencarian butuh ID.
+	customHeaders := a.providerCustomHeaders(provider)
+
 	// Convert provider ID to provider Name for cleaner logging
 	if strings.HasPrefix(provider, "custom_prov_") && a.db != nil {
 		var name string
@@ -696,7 +627,7 @@ func (a *App) FetchModels(provider string, url string, token string) LLMResponse
 	default:
 		hdrs += "Authorization: (none)"
 	}
-	hdrs += applyCustomHeaders(req, a.providerCustomHeaders(provider))
+	hdrs += applyCustomHeaders(req, customHeaders)
 
 	startTime := time.Now()
 	resp, err := httpClient.Do(req)
@@ -1059,6 +990,9 @@ type Provider struct {
 	Models  string `json:"models"` // comma separated
 	Format  string `json:"format"`
 	Headers string `json:"headers"` // JSON array of {key,value}
+	// ClearKey menghapus API key tersimpan. Diperlukan karena APIKey kosong
+	// berarti "pertahankan key lama" (lihat SaveProvider).
+	ClearKey bool `json:"clear_key,omitempty"`
 }
 
 func (a *App) GetProviders() []Provider {
@@ -1092,6 +1026,11 @@ func (a *App) GetProviders() []Provider {
 		if p.APIKey != "" {
 			if dec, derr := decryptSecret(p.APIKey); derr == nil {
 				p.APIKey = dec
+			} else if errors.Is(derr, errKeyringUnavailable) && looksEncrypted(p.APIKey) {
+				// Jangan sodorkan ciphertext sebagai API key. Nilai kosong aman:
+				// SaveProvider mempertahankan key di DB bila yang dikirim kosong.
+				log.Printf("API key provider %s belum bisa dibuka: %v", p.ID, derr)
+				p.APIKey = ""
 			}
 		}
 		providers = append(providers, p)
@@ -1108,11 +1047,12 @@ func (a *App) SaveProvider(p Provider) bool {
 	encKey := p.APIKey
 	if encKey != "" {
 		encVal, err := encryptSecret(p.APIKey)
-		if err == nil {
-			encKey = encVal
-		} else {
+		if err != nil {
+			// Jangan pernah menyimpan API key sebagai plaintext.
 			log.Printf("Error encrypting provider key: %v", err)
+			return false
 		}
+		encKey = encVal
 	}
 
 	// Normalkan format: kosong dianggap OpenAI agar tidak menghapus nilai lama.
@@ -1122,8 +1062,8 @@ func (a *App) SaveProvider(p Provider) bool {
 	}
 
 	query := `INSERT INTO providers (id, name, api_url, api_key, models, format, headers) VALUES (?, ?, ?, ?, ?, ?, ?)
-			  ON CONFLICT(id) DO UPDATE SET name=excluded.name, api_url=excluded.api_url, api_key=COALESCE(NULLIF(excluded.api_key,''), api_key), models=excluded.models, format=excluded.format, headers=excluded.headers`
-	_, err := a.db.Exec(query, p.ID, p.Name, p.APIURL, encKey, p.Models, format, p.Headers)
+			  ON CONFLICT(id) DO UPDATE SET name=excluded.name, api_url=excluded.api_url, api_key=CASE WHEN ? THEN '' ELSE COALESCE(NULLIF(excluded.api_key,''), api_key) END, models=excluded.models, format=excluded.format, headers=excluded.headers`
+	_, err := a.db.Exec(query, p.ID, p.Name, p.APIURL, encKey, p.Models, format, p.Headers, p.ClearKey && p.APIKey == "")
 	if err != nil {
 		log.Printf("Error saving provider: %v", err)
 		return false
@@ -1185,6 +1125,25 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+var errPresetsCorrupt = errors.New("presets.json rusak dan tidak dapat dibaca")
+
+// readPresets membaca semua preset. File yang belum ada berarti kosong; file
+// yang gagal dibaca adalah error, supaya isinya tidak tertimpa.
+func readPresets(path string) ([]Preset, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var presets []Preset
+	if err := json.Unmarshal(data, &presets); err != nil {
+		return nil, fmt.Errorf("%w: %v", errPresetsCorrupt, err)
+	}
+	return presets, nil
+}
+
 // SavePreset saves a named parameter preset
 func (a *App) SavePreset(name string, provider string, url string, model string, systemPrompt string, temperature float64, maxTokens int, topP float64, stopSequences string, toolsJSON string) LLMResponse {
 	path, err := presetsFilePath()
@@ -1194,9 +1153,17 @@ func (a *App) SavePreset(name string, provider string, url string, model string,
 	a.presetMu.Lock()
 	defer a.presetMu.Unlock()
 
-	var presets []Preset
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &presets)
+	var notes []string
+	presets, err := readPresets(path)
+	if errors.Is(err, errPresetsCorrupt) {
+		// Amankan file rusak agar preset lama masih bisa diselamatkan manual.
+		backup := filepath.Join(filepath.Dir(path), "presets.rusak-"+time.Now().Format("20060102-150405")+".json")
+		if rerr := os.Rename(path, backup); rerr != nil {
+			return LLMResponse{Success: false, Error: fmt.Sprintf("%v; gagal membuat cadangan: %v", err, rerr)}
+		}
+		notes = append(notes, "File preset lama rusak dan dipindahkan ke "+backup)
+	} else if err != nil {
+		return LLMResponse{Success: false, Error: err.Error()}
 	}
 
 	// Update existing or append
@@ -1220,7 +1187,7 @@ func (a *App) SavePreset(name string, provider string, url string, model string,
 		return LLMResponse{Success: false, Error: err.Error()}
 	}
 	log.Printf("[SavePreset] Saved preset: %s", name)
-	return LLMResponse{Success: true, Data: "Preset saved"}
+	return LLMResponse{Success: true, Data: "Preset saved", Notes: notes}
 }
 
 // LoadPresets returns all saved presets as JSON
@@ -1229,11 +1196,15 @@ func (a *App) LoadPresets() LLMResponse {
 	if err != nil {
 		return LLMResponse{Success: false, Error: err.Error()}
 	}
-	data, err := os.ReadFile(path)
+	presets, err := readPresets(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return LLMResponse{Success: true, Data: "[]"}
-		}
+		return LLMResponse{Success: false, Error: err.Error()}
+	}
+	if presets == nil {
+		presets = []Preset{}
+	}
+	data, err := json.Marshal(presets)
+	if err != nil {
 		return LLMResponse{Success: false, Error: err.Error()}
 	}
 	return LLMResponse{Success: true, Data: string(data)}
@@ -1247,9 +1218,9 @@ func (a *App) DeletePreset(name string) LLMResponse {
 	}
 	a.presetMu.Lock()
 	defer a.presetMu.Unlock()
-	var presets []Preset
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &presets)
+	presets, err := readPresets(path)
+	if err != nil {
+		return LLMResponse{Success: false, Error: err.Error()}
 	}
 	newPresets := []Preset{}
 	for _, p := range presets {
@@ -1257,8 +1228,13 @@ func (a *App) DeletePreset(name string) LLMResponse {
 			newPresets = append(newPresets, p)
 		}
 	}
-	data, _ := json.MarshalIndent(newPresets, "", "  ")
-	_ = atomicWriteFile(path, data, 0644)
+	data, err := json.MarshalIndent(newPresets, "", "  ")
+	if err != nil {
+		return LLMResponse{Success: false, Error: err.Error()}
+	}
+	if err := atomicWriteFile(path, data, 0644); err != nil {
+		return LLMResponse{Success: false, Error: err.Error()}
+	}
 	log.Printf("[DeletePreset] Deleted preset: %s", name)
 	return LLMResponse{Success: true, Data: "Preset deleted"}
 }

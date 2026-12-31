@@ -47,3 +47,5 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+# Keluaran sementara installer NSIS
+build/windows/installer/tmp/

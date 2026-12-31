@@ -1,0 +1,122 @@
+name: Build
+
+# Setiap push dan pull request diuji dan dibangun. Push ke main dengan versi baru
+# di CHANGELOG.md juga menerbitkan GitHub Release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # Jangan membatalkan main: rilis bisa terputus di tengah jalan.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is-new: ${{ steps.version.outputs.is-new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Tentukan versi
+        id: version
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          version=$(node scripts/changelog.mjs version)
+          tags=$(git ls-remote --tags "$REPO_URL" "refs/tags/v$version")
+          if [ -z "$tags" ]; then is_new=true; else is_new=false; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "is-new=$is_new" >> "$GITHUB_OUTPUT"
+          echo "Versi v$version, belum dirilis: $is_new" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test dan build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      # Setelah build frontend, karena main.go menanam frontend/dist.
+      - name: Test backend
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Pasang Wails dan NSIS
+        run: |
+          go install "github.com/wailsapp/wails/v2/cmd/wails@$(go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2)"
+          if [ ! -f "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+            choco install nsis --yes --no-progress
+          fi
+
+      - name: Bangun exe dan installer
+        run: node scripts/build-release.mjs --installer
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llm_tester-windows-amd64
+          path: |
+            build/bin/llm_tester_v*.exe
+            build/bin/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.build.outputs.is-new == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: llm_tester-windows-amd64
+          path: dist
+
+      - name: Periksa berkas
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS.txt
+
+      # Dibuat sebagai draft dulu, sehingga rilis baru terlihat setelah semua
+      # berkas terunggah. Draft sisa percobaan yang gagal dibersihkan.
+      - name: Terbitkan release
+        run: |
+          previous=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          node scripts/changelog.mjs notes "$previous" > notes.md
+          gh api "repos/$GH_REPO/releases" --paginate --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id" |
+            while read -r id; do gh api --method DELETE "repos/$GH_REPO/releases/$id"; done
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md dist/*
+          gh release edit "$TAG" --draft=false --latest

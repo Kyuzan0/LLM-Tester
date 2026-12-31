@@ -9,5 +9,12 @@
   "author": {
     "name": "Kyuzan-github",
     "email": "kyuzan03@gmail.com"
+  },
+  "info": {
+    "companyName": "Kyuzan0",
+    "productName": "LLM Tester",
+    "productVersion": "1.12.0",
+    "copyright": "Copyright (c) Kyuzan0",
+    "comments": "Aplikasi desktop untuk menguji model LLM"
   }
 }

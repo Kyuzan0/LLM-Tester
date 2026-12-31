@@ -84,6 +84,7 @@ export namespace main {
 	    success: boolean;
 	    data: string;
 	    error: string;
+	    notes?: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new LLMResponse(source);
@@ -94,6 +95,7 @@ export namespace main {
 	        this.success = source["success"];
 	        this.data = source["data"];
 	        this.error = source["error"];
+	        this.notes = source["notes"];
 	    }
 	}
 	export class Provider {
@@ -104,6 +106,7 @@ export namespace main {
 	    models: string;
 	    format: string;
 	    headers: string;
+	    clear_key?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Provider(source);
@@ -118,6 +121,7 @@ export namespace main {
 	        this.models = source["models"];
 	        this.format = source["format"];
 	        this.headers = source["headers"];
+	        this.clear_key = source["clear_key"];
 	    }
 	}
 

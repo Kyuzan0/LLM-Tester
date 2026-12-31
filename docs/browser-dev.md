@@ -41,11 +41,12 @@ typeof window.go.main.App            // "object"
 Jika dibuka port Vite murni (`5174`), `window.go` tidak ada. Frontend memakai
 adapter `frontend/src/services/api.ts` yang otomatis memilih transport:
 
-- `window.go` ada   → binder native.
-- `window.go` None  → `fetch('http://127.0.0.1:34721/api/rpc', { method, args })`.
+- WebView asli (ada `chrome.webview` / `webkit.messageHandlers`) → binder native.
+- Browser eksternal, termasuk `:34115` → `fetch('http://127.0.0.1:34721/api/rpc', { method, args })`.
 
 Harness membungkus method `App` via refleksi (`harness.go`, `callAppMethod`).
-Hanya mendengarkan loopback. Nonaktifkan di produksi dengan env:
+Hanya mendengarkan loopback dan tidak dikompilasi ke build produksi
+(tag `production`). Nonaktifkan saat dev dengan env:
 ```
 LLM_DISABLE_HARNESS=1
 ```
@@ -60,7 +61,7 @@ LLM_DISABLE_HARNESS=1
 Tidak perlu mecoba screenshot WebView (tak bisa diakses agent).
 
 ## Catatan kunci
-- Ini adalah alasan mengapa Wails meng-eksose `StartHarnessServer` sebagai
-  method binder (`window.go.main.App.StartHarnessServer`) — tidak berbahaya;
-  server sudah distart di `startup`.
-- Produksi tidak terpengaruh: port loopback, dan bias dimatikan dengan env var.
+- `startHarnessServer` sengaja tidak diekspor, sehingga bukan binding Wails;
+  server distart di `startup`.
+- Produksi tidak terpengaruh: `harness.go` hanya dikompilasi tanpa tag
+  `production`, dan `harness_prod.go` menggantikannya dengan fungsi kosong.

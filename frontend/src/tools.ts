@@ -149,7 +149,10 @@ export function safeEvalArithmetic(expr: string): number {
     if (!/^[\d\s().,+\-*/%^]+$/.test(expr)) {
         throw new Error('Ekspresi mengandung karakter ilegal');
     }
-    const norm = expr.replace(/\s+/g, '').replace(/,/g, '.');
+    const norm = expr.replace(/\s+/g, '')
+        // Koma pemisah ribuan ("1,000,000") dibuang; koma lain dianggap desimal ("1,5").
+        .replace(/(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?![\d,])/g, m => m.replace(/,/g, ''))
+        .replace(/,/g, '.');
     let i = 0;
     const s = norm;
 
@@ -164,7 +167,7 @@ export function safeEvalArithmetic(expr: string): number {
             if (next() !== ')') throw new Error('Kurung tidak seimbang');
             return v;
         }
-        const m = /^(\d+(?:\.\d+)?)/.exec(s.slice(i));
+        const m = /^(\d+(?:\.\d*)?|\.\d+)/.exec(s.slice(i));
         if (!m) throw new Error('Ekspresi salah');
         i += m[0].length;
         return parseFloat(m[0]);
@@ -172,7 +175,7 @@ export function safeEvalArithmetic(expr: string): number {
 
     function parsePower(): number {
         let v = parsePrimary();
-        while (peek() === '^') { next(); v = Math.pow(v, parsePower()); }
+        while (peek() === '^') { next(); v = Math.pow(v, parseUnary()); }
         return v;
     }
 
@@ -214,18 +217,20 @@ export function safeEvalArithmetic(expr: string): number {
 
 export const toolExecutors: Record<string, (args: any) => Promise<any> | any> = {
     get_current_weather: (args) => {
-        // Mock weather data
-        const temp = args.unit === 'F' ? Math.floor(Math.random() * 40 + 50) : Math.floor(Math.random() * 15 + 20);
+        // Mock weather data. Menerima skema registry (city/country, C/F) maupun
+        // skema contoh OpenAI (location, celsius/fahrenheit).
+        const unit = /^f/i.test(String(args.unit ?? '')) ? 'F' : 'C';
+        const temp = unit === 'F' ? Math.floor(Math.random() * 40 + 50) : Math.floor(Math.random() * 15 + 20);
         const condition = ["Sunny", "Rainy", "Cloudy", "Thunderstorm"][Math.floor(Math.random() * 4)];
         return {
-            location: `${args.city}, ${args.country}`,
+            location: args.location || [args.city, args.country].filter(Boolean).join(', ') || 'unknown',
             temperature: temp,
-            unit: args.unit || 'C',
+            unit,
             condition: condition
         };
     },
     get_weather_forecast: (args) => {
-        const days = args.days || 3;
+        const days = Math.min(Math.max(Math.trunc(Number(args.days)) || 3, 1), 14);
         const forecast = [];
         for (let i = 0; i < days; i++) {
             forecast.push({

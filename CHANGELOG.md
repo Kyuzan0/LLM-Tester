@@ -5,6 +5,114 @@ Semua perubahan yang signifikan pada proyek ini akan didokumentasikan pada file 
 Format mengikuti [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 dan proyek ini menganut [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0] - 2026-12-30
+
+### Added
+- **Rilis Otomatis**: GitHub Actions menguji dan membangun aplikasi di setiap push dan pull request. Bila versi teratas di `CHANGELOG.md` belum pernah dirilis, GitHub Release dibuat otomatis dari branch `main`.
+- **Installer Windows** (`llm_tester_vX.Y.Z_setup.exe`) selain exe portable, beserta `SHA256SUMS.txt`.
+- Properti file exe kini memuat nama aplikasi dan versi yang benar.
+
+### Changed
+- Nomor versi di seluruh aplikasi kini berasal dari `CHANGELOG.md`, tidak lagi ditulis manual.
+
+## [1.11.0] - 2026-12-30
+
+### Added
+- **Set Ikon Sendiri**: 45 ikon SVG bergaya seragam di `frontend/src/assets/icons`, dipakai di menu, tombol, judul bagian, metrik, dan status.
+- **Status Berikon**: Tester, Compare, History, dan Logs membedakan berhasil, gagal, berjalan, dan dibatalkan lewat bentuk ikon, tidak hanya warna.
+- **Tampilan Kosong yang Jelas** untuk Providers, History, Logs, dan Response, lengkap dengan petunjuk langkah berikutnya.
+- **Dialog Hapus** kini memakai tombol merah, dan fokus awalnya di "Batal".
+
+### Changed
+- **Tampilan Tanpa Internet**: Tailwind, font, dan ikon kini ditanam di aplikasi, tidak lagi diunduh dari CDN.
+- **Kartu Provider** menampilkan inisial, jumlah model, dan apakah API key tersimpan.
+- **Ikon Aplikasi**: Tepi putih di luar kotak ikon dihapus agar bersih di taskbar.
+- Teks merah dan tombol biru muda dibuat lebih kontras, dan fokus keyboard terlihat jelas.
+
+### Fixed
+- **Tampilan Rusak Saat Offline**: Ikon tidak lagi berubah menjadi tulisan dan tata letak tidak lagi hilang.
+- **"42 tokens"** di System Prompt adalah teks tetap; diganti jumlah karakter sebenarnya.
+- **Status "Ready" di Response** kini mengikuti status request, bukan teks tetap.
+- Tombol History, Logs, dan hapus preset kembali ke label semula setelah dipakai.
+
+### Security
+- Aplikasi tidak lagi menjalankan skrip dari server luar (Tailwind CDN) di jendela yang memegang API key.
+
+## [1.10.0] - 2026-12-30
+
+### Added
+- **Penyesuaian Parameter Otomatis**: Bila model menolak `temperature`, `top_p`, `max_tokens`, atau `stream_options`, request disesuaikan dan diulang, lalu parameter pengguna yang tidak dikirim diberitahukan di UI. Penyesuaian dibaca dari pesan error provider, bukan daftar nama model, dan diingat selama aplikasi berjalan.
+- **Tombol Stop di Compare**: Membatalkan request yang sedang berjalan. Menutup panel, mengganti model, dan Clear juga membatalkan request panel tersebut.
+- **Hapus API Key Provider**: Mengosongkan API key di form provider kini menghapus key tersimpan.
+
+### Changed
+- **Biaya Compare** memakai harga dari endpoint `/models` provider (mis. OpenRouter). Bila harga tidak tersedia, ditampilkan `—`, bukan `$0.0000`. Tabel harga bawaan dihapus.
+- **Metrik**: Latensi dihitung sampai respons selesai diterima, dan tok/s hanya menghitung token keluaran. Angkanya bisa berbeda dari versi sebelumnya.
+- `top_p` bernilai 1 (default) tidak lagi dikirim.
+- Compare kini meminta konfirmasi untuk URL tanpa HTTPS, sama seperti Tester.
+
+### Fixed
+- **Error di Tengah Stream** tidak lagi dicatat sebagai SUCCESS.
+- **Server Tanpa Dukungan Streaming**: Balasan JSON utuh kini ditampilkan di Compare.
+- **Jawaban Anthropic Terpotong** karena batas token kini ditandai.
+- **Endpoint Tanpa API Key** (mis. Ollama) bisa dipakai di Tester.
+- **Riwayat Compare**: Giliran yang gagal tidak lagi ikut terkirim di giliran berikutnya, dan potongan stream lama tidak masuk ke percakapan baru. Prompt dikembalikan bila semua panel gagal.
+- **Preset Rusak**: `presets.json` yang rusak dilaporkan dan dicadangkan, bukan ditimpa.
+- **Migrasi Database Terputus** kini bisa dilanjutkan dan dijalankan dalam transaksi.
+- **Status Tester** tidak lagi tertahan di "Fetching..." saat respons bukan JSON atau batas putaran tool tercapai.
+- **Tool Calling Anthropic**: Tool tanpa argumen, tool paralel, dan teks sebelum tool call dikirim ulang dengan benar.
+- **Tool Contoh**: Cuaca menerima `location`/`celsius`/`fahrenheit`; kalkulator menangani `1,000`, `.5`, dan `2^-1`.
+
+## [1.9.0] - 2026-12-30
+
+### Added
+- **Daftar Model Langsung dari Provider**: Model OpenAI, Anthropic, dan Gemini tidak lagi di-hardcode. Daftar diambil dari endpoint `/models` masing-masing provider saat API key diisi (sekali per sesi) atau lewat tombol refresh di Tester dan Compare, lalu disimpan agar tersedia saat aplikasi dibuka kembali. Provider kustom juga bisa di-refresh; daftar pilihan pengguna tetap dipertahankan.
+- **Model Terakhir Diingat** per provider.
+
+### Changed
+- **API Key per Provider**: Key yang diketik berlaku hanya untuk provider yang sedang dipilih. Compare meminta key provider bawaan yang belum diisi.
+- **URL Preset**: Preset mengikuti URL provider yang tersimpan sekarang. Preset dengan provider yang sudah dihapus dimuat sebagai Custom Provider.
+
+### Fixed
+- **Provider Tester Berubah Sendiri**: Membuka halaman Providers tidak lagi mengembalikan pilihan ke OpenAI.
+- **Provider Kustom Format Anthropic**: Base URL `/v1` kini menjadi `/v1/messages`, Fetch Models memakai `/v1/models`, dan jawabannya tampil di Tester.
+- **Model yang Diketik Diabaikan** setelah memuat preset untuk provider tanpa daftar model.
+- **Hapus Preset**: Kegagalan dari backend kini benar-benar ditampilkan di UI.
+
+### Security
+- **API Key Terkirim ke Provider Lain**: Compare, Custom Provider, dan pemuatan preset tidak lagi memakai key milik provider lain.
+
+## [1.8.0] - 2026-12-30
+
+### Added
+- **Opsi Export Rahasia**: Checkbox "Sertakan API key dan nilai custom header" pada Export Data.
+
+### Changed
+- **Export Tanpa API Key secara Default**: File backup tidak lagi memuat API key dan nilai custom header kecuali opsi di atas dicentang. Import file tersebut mempertahankan rahasia provider yang sudah tersimpan.
+
+### Fixed
+- **Import Tidak Memulihkan Preset**: Preset kini benar-benar dipulihkan, termasuk dari file backup versi lama, dan jumlah entri yang gagal dilaporkan.
+- **Pengaturan Compare di Backup**: Export kini menyimpan System Prompt dan Max Tokens milik Compare, bukan Default Parameters. Nilai keliru di backup lama diabaikan.
+- **"Hapus Semua Data" Tidak Tuntas**: Preset dan API key peninggalan versi lama kini ikut terhapus, proses tidak lagi berhenti saat tidak ada provider, dan kegagalan ditampilkan.
+- **Hapus Preset**: Kegagalan menulis file preset kini dilaporkan, bukan dianggap sukses.
+
+### Security
+- **Vite dan source-map-js** (alat dev) diperbarui untuk menutup advisory tingkat *critical* dan *high*.
+
+## [1.7.1] - 2026-12-30
+
+### Fixed
+- **Custom Headers Provider Tidak Terkirim**: Header kustom kini benar-benar dikirim pada `SendRequest`, `FetchModels`, dan streaming Compare. Sebelumnya header dicari memakai nama tampilan provider, bukan ID-nya, sehingga selalu kosong.
+- **Aplikasi Desktop Memakai Harness HTTP**: Deteksi WebView asli kini memeriksa jembatan `chrome.webview`/`webkit.messageHandlers`, bukan `navigator.userAgent` yang tidak pernah memuat "wails". Aplikasi desktop kini memakai binding native Wails.
+- **API Key Hilang saat Keyring Gagal Dibaca**: Kunci enkripsi di keyring OS tidak lagi ditimpa kunci baru ketika keyring gagal dibaca. Dekripsi mencoba kunci keyring dan kunci file fallback, dan key yang belum bisa dibuka ditampilkan kosong (nilai di DB tetap utuh).
+- **Kegagalan Simpan Provider**: Form provider dan Import kini melaporkan kegagalan penyimpanan, tidak lagi tampak berhasil.
+
+### Security
+- **Harness Dihapus dari Build Produksi**: Endpoint loopback `127.0.0.1:34721`, yang dapat mengembalikan API key terdekripsi ke proses lokal lain, kini hanya ada di mode dev.
+- **API Key Tidak Pernah Disimpan Plaintext**: Penyimpanan provider dibatalkan bila enkripsi gagal; sebelumnya key disimpan apa adanya.
+- **XSS pada Teks Dinamis**: Nama preset, provider/model di daftar log, dan skema tools kini di-escape sebelum dirender.
+- **DOMPurify** diperbarui untuk menutup advisory tingkat *high*.
+
 ## [1.7.0] - 2026-08-24
 
 ### Added
